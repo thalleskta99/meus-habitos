@@ -179,6 +179,35 @@
   .more { width: 36px; height: 36px; border-radius: 50%; color: var(--muted); font-size: 20px; flex: none; }
   .habit.skipped .name, .habit.skipped .emoji { opacity: .5; }
 
+  /* motivação */
+  .habit .tip { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.35; white-space: normal; }
+  .habit .why-tip, .moti .why-tip { font-style: italic; }
+  .moti { padding: 12px 14px; margin-top: 10px; }
+  .moti-main { font-weight: 600; }
+  .moti .tip { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+  /* conquistas */
+  h2 .count { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 6px; }
+  .medals-wrap { padding: 12px 10px; }
+  .medals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .medal { text-align: center; }
+  .medal span {
+    display: grid; place-items: center; width: 44px; height: 44px; margin: 0 auto 4px; border-radius: 50%;
+    background: var(--empty); font-size: 20px; filter: grayscale(1); opacity: .5;
+  }
+  .medal.got span { background: var(--accent-soft); filter: none; opacity: 1; font-size: 24px; }
+  .medal small { font-size: 11px; color: var(--muted); }
+  .medal.got small { color: var(--text); font-weight: 600; }
+  .medals-list { padding: 4px 10px; }
+  .ml-row { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .ml-row:last-child { border-bottom: 0; }
+  .ml-name { font-weight: 600; font-size: 14px; margin: 0 0 8px 4px; }
+  .medal-pop { text-align: center; padding-top: 24px; }
+  .medal-big { font-size: 64px; line-height: 1; animation: pop .5s ease-out; }
+  .medal-t { font-size: 22px; font-weight: 700; margin-top: 8px; }
+  .medal-pop p { color: var(--muted); margin: 6px 0 18px; }
+  @keyframes pop { 0% { transform: scale(.3); opacity: 0; } 70% { transform: scale(1.15); } 100% { transform: scale(1); opacity: 1; } }
+
   /* formulário: tipo do hábito e meta semanal */
   .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--empty); padding: 4px; border-radius: 12px; }
   .seg button { padding: 10px 0; border-radius: 9px; font-weight: 600; font-size: 14px; color: var(--muted); }
@@ -437,6 +466,80 @@ function streakTxt(h, n) {
 }
 function totalDone(h) { const log = state.log[h.id] || {}; return Object.keys(log).filter(k => log[k] === true).length; }
 
+/* ========== Motivação ========== */
+// Falhou no período anterior? (dias fixos: ontem; meta semanal: semana passada)
+// Só avisa se ainda não foi feito hoje / se a meta desta semana ainda não foi cumprida.
+function missedLast(h) {
+  const t = today(), tk = dkey(t);
+  if (isWeekly(h)) {
+    if (segInfo(h, t).met) return false;
+    const lastSat = addDays(weekStartOf(t), -1);
+    if (dkey(lastSat) < h.created || ruleAt(h, lastSat).mode !== 'week') return false;
+    const w = segInfo(h, lastSat);
+    return w.complete && w.target > 0 && !w.met;
+  }
+  if (isDone(h, tk) || isSkip(h, tk)) return false;
+  const y = addDays(t, -1), yk = dkey(y);
+  return yk >= h.created && ruleAt(h, y).mode === 'days' && isScheduled(h, y) && !isDone(h, yk) && !isSkip(h, yk);
+}
+// Textos de motivação de um hábito: linha principal (sequência) e dicas.
+function motivation(h, compact) {
+  const cur = currentStreak(h), best = bestStreak(h), wk = isWeekly(h);
+  const unit = n => wk ? (n === 1 ? 'semana' : 'semanas') : (n === 1 ? 'dia' : 'dias');
+  let main;
+  if (cur === 0 && best === 0) main = wk ? 'Comece sua sequência esta semana' : 'Comece sua sequência hoje';
+  else if (cur === 0) main = wk ? '🌱 Recomeço: esta pode ser a semana 1' : '🌱 Recomeço: hoje pode ser o dia 1';
+  else if (cur < best) main = `🌱 Recomeço: ${wk ? 'semana' : 'dia'} ${cur}`;
+  else main = '🔥 ' + streakTxt(h, cur);
+
+  const tips = [];
+  const missed = missedLast(h);
+  if (missed) tips.push(wk ? '💪 A semana passada não deu, tudo bem. O importante é não falhar duas semanas seguidas.'
+                           : '💪 Ontem não deu, tudo bem. O importante é não falhar dois dias seguidos.');
+  if (best > 0 && cur < best && !(compact && cur === 0)) {
+    const left = best + 1 - cur;
+    tips.push(`🏆 Faltam ${left} ${unit(left)} para bater seu recorde (${best} ${unit(best)})`);
+  } else if (cur >= 2 && cur === best) tips.push('🏆 Esta é a sua melhor sequência!');
+  // Lembra o "porquê" quando o hábito ficou para trás
+  const why = h.why && (missed || (cur === 0 && best > 0)) ? h.why : '';
+  return { main, tips, why };
+}
+
+/* ========== Conquistas ========== */
+const MILESTONES = [7, 21, 30, 66, 100];
+const MEDAL_ICONS = { 7: '🥉', 21: '🥈', 30: '🥇', 66: '🏅', 100: '🏆' };
+const medalKey = (h, n) => (isWeekly(h) ? 'w' : 'd') + n;
+// Confere se algum hábito ganhou medalha nova (pela melhor sequência). Medalha ganha nunca é perdida.
+function checkMedals(celebrate) {
+  const fresh = [];
+  state.habits.forEach(h => {
+    const best = bestStreak(h);
+    if (!h.medals) h.medals = {};
+    MILESTONES.forEach(n => {
+      const key = medalKey(h, n);
+      if (best >= n && !h.medals[key]) { h.medals[key] = dkey(today()); fresh.push({ h, n }); }
+    });
+  });
+  if (fresh.length) { save(); if (celebrate) showMedal(fresh[fresh.length - 1]); }
+}
+function showMedal({ h, n }) {
+  const unit = isWeekly(h) ? 'semanas seguidas' : 'dias seguidos';
+  document.getElementById('menu').innerHTML = `<div class="menu-bg" data-act="menuClose"></div>
+    <div class="menu medal-pop" role="dialog" aria-label="Nova conquista">
+      <div class="medal-big">${MEDAL_ICONS[n]}</div>
+      <div class="medal-t">Nova conquista!</div>
+      <p>${h.emoji} <b>${esc(h.name)}</b>: ${n} ${unit}</p>
+      <button class="btn" data-act="menuClose">Continuar</button>
+    </div>`;
+}
+function medalsRow(h) {
+  const p = isWeekly(h) ? 'w' : 'd', unit = isWeekly(h) ? 'sem.' : 'dias';
+  return `<div class="medals">${MILESTONES.map(n => {
+    const got = h.medals && h.medals[p + n];
+    return `<div class="medal ${got ? 'got' : ''}"><span>${got ? MEDAL_ICONS[n] : '🔒'}</span><small>${n} ${unit}</small></div>`;
+  }).join('')}</div>`;
+}
+
 // Força do hábito (curva de evolução): começa em 100% e rende juros compostos. Sem limite.
 // Feito: +1% (×1,01).
 // Dias fixos: não feito num dia programado: −2% (×0,98). Hoje só conta depois que o dia acaba.
@@ -642,18 +745,20 @@ function renderHoje() {
       <circle class="fg" cx="32" cy="32" r="28" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}"/></svg>
     <div><strong>${done} de ${counted.length} feitos</strong><span>${msg}</span></div></div>`;
   html += list.map(h => {
-    const on = isDone(h, k), skip = isSkip(h, k), st = currentStreak(h);
-    let meta;
+    const on = isDone(h, k), skip = isSkip(h, k), mo = motivation(h, true);
+    let meta = mo.main;
     if (skip) meta = '⛔ Impossível hoje';
     else if (isWeekly(h)) {
       const w = segInfo(h, t);
-      meta = (w.met ? '✅ Meta da semana cumprida' : `${w.done} de ${w.target} nesta semana`) + (st ? ' · 🔥 ' + st : '');
-    } else meta = st ? '🔥 ' + streakTxt(h, st) : 'Comece sua sequência hoje';
+      meta = (w.met ? '✅ Meta da semana cumprida' : `${w.done} de ${w.target} nesta semana`) + ' · ' + mo.main;
+    }
+    const tips = skip ? '' : mo.tips.map(x => `<div class="tip">${x}</div>`).join('')
+      + (mo.why ? `<div class="tip why-tip">“${esc(mo.why)}”</div>` : '');
     return `<div class="card habit ${skip ? 'skipped' : ''}">
       <div class="emoji" style="background:${soft(h.color)}">${h.emoji}</div>
       <div class="info" data-act="open" data-id="${h.id}">
         <div class="name">${esc(h.name)}</div>
-        <div class="meta">${meta}</div>
+        <div class="meta">${meta}</div>${tips}
       </div>
       <button class="more" data-act="menu" data-id="${h.id}" data-k="${k}" aria-label="Mais opções">⋯</button>
       <button class="check ${on ? 'on' : ''}" data-act="check" data-id="${h.id}" aria-label="Marcar como feito"
@@ -714,6 +819,12 @@ function renderEvolucao() {
         ${open ? `<div class="rank-chart">${chartHeader(series)}${equityChart(series, h.color)}</div>` : ''}`;
     }).join('')}</div>
       <p class="hint">Toque em um hábito para ver a curva dele. A barrinha compara cada hábito com o mais forte.</p>`;
+
+    const totalMedals = state.habits.reduce((n, h) => n + Object.keys(h.medals || {}).length, 0);
+    html += `<h2>Conquistas <span class="count">${totalMedals} ${totalMedals === 1 ? 'medalha' : 'medalhas'}</span></h2>
+      <div class="card medals-list">${state.habits.map(h => `<div class="ml-row">
+        <div class="ml-name">${h.emoji} ${esc(h.name)}</div>${medalsRow(h)}</div>`).join('')}</div>
+      <p class="hint">Medalhas por sequência: 7, 21, 30, 66 e 100 ${'dias (ou semanas, na meta semanal)'}. Medalha ganha fica para sempre.</p>`;
   }
   const bk = backupInfo();
   html += `<h2>Cópia de segurança</h2><div class="card backup">
@@ -766,6 +877,9 @@ function renderDetail(id) {
         <div class="card stat"><div class="v">${fmtPct(strength(h))}</div><div class="k">Força do hábito</div></div>
         <div class="card stat"><div class="v">${r30.sched ? Math.round(r30.done / r30.sched * 100) : 0}%</div><div class="k">Últimos 30 dias</div></div>
       </div>
+      ${(() => { const mo = motivation(h); return `<div class="card moti"><div class="moti-main">${mo.main}</div>${mo.tips.map(x => `<div class="tip">${x}</div>`).join('')}</div>`; })()}
+      <h2>Conquistas</h2>
+      <div class="card medals-wrap">${medalsRow(h)}</div>
       <h2>Calendário</h2>
       <div class="card cal">
         <div class="cal-head">
@@ -953,7 +1067,7 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const { act, id, v, k } = el.dataset;
   switch (act) {
-    case 'check': toggle(habitById(id), dkey(today())); if (navigator.vibrate) navigator.vibrate(15); render(); break;
+    case 'check': toggle(habitById(id), dkey(today())); if (navigator.vibrate) navigator.vibrate(15); render(); checkMedals(true); break;
     case 'open': sheetId = id; calMonth = null; render(); break;
     case 'calPrev': calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); render(); break;
     case 'calNext': calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); render(); break;
@@ -967,7 +1081,7 @@ document.addEventListener('click', e => {
       }
       break;
     case 'day': case 'menu': openMenu(id, k); break;
-    case 'setDone': { const h = habitById(menuCtx.id); setMark(h, menuCtx.k, true); closeMenu(); break; }
+    case 'setDone': { const h = habitById(menuCtx.id); setMark(h, menuCtx.k, true); closeMenu(); checkMedals(true); break; }
     case 'setSkip': {
       const h = habitById(menuCtx.id);
       if (!canSkip(h, menuCtx.k)) { toast(`Limite de ${SKIP_LIMIT} dias impossíveis no mês já usado`); break; }
@@ -994,6 +1108,7 @@ document.addEventListener('click', e => {
 // Atualiza a tela quando vira o dia ou quando o app volta a ficar visível
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !form) render(); });
 
+checkMedals(false); // medalhas de sequências que já existiam (sem comemoração)
 render();
 
 // Funcionamento offline quando o app estiver hospedado num site (https)
