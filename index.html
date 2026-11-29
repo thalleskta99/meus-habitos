@@ -171,6 +171,44 @@
   .cal-legend i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
   .cal-legend i.miss { border: 1.5px solid var(--line); }
   .cal-legend i.rest { background: var(--empty); }
+  .cal-legend i.skipi { border: 1.5px dashed var(--muted); }
+  .cal-days button.skip { border: 1.5px dashed var(--muted); color: var(--muted); text-decoration: line-through; }
+  .cal-days button.free { border-color: transparent; }
+
+  /* hoje: botão de mais opções e hábito marcado como impossível */
+  .more { width: 36px; height: 36px; border-radius: 50%; color: var(--muted); font-size: 20px; flex: none; }
+  .habit.skipped .name, .habit.skipped .emoji { opacity: .5; }
+
+  /* formulário: tipo do hábito e meta semanal */
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--empty); padding: 4px; border-radius: 12px; }
+  .seg button { padding: 10px 0; border-radius: 9px; font-weight: 600; font-size: 14px; color: var(--muted); }
+  .seg button.sel { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+  .stepper { display: flex; align-items: center; gap: 12px; }
+  .stepper button {
+    width: 48px; height: 48px; border-radius: 12px; background: var(--card); border: 1px solid var(--line);
+    font-size: 24px; font-weight: 600;
+  }
+  .stepper button:disabled { opacity: .35; }
+  .stepper span { flex: 1; text-align: center; font-weight: 700; font-size: 18px; }
+
+  /* menu de um dia */
+  .menu-bg { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 30; }
+  .menu {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 31; background: var(--card);
+    border-radius: 20px 20px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+    max-width: 520px; margin: 0 auto;
+  }
+  .menu-title { font-weight: 600; text-align: center; margin-bottom: 12px; }
+  .menu .opt {
+    display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 12px 14px;
+    border-radius: 12px; border: 1px solid var(--line); margin-bottom: 8px;
+  }
+  .menu .opt span { font-size: 22px; }
+  .menu .opt b { display: block; }
+  .menu .opt small { color: var(--muted); font-size: 13px; }
+  .menu .opt.cur { border-color: var(--accent); background: var(--accent-soft); }
+  .menu .opt:disabled { opacity: .45; }
+  .menu .cancel { width: 100%; padding: 12px; color: var(--muted); font-weight: 600; }
   .spark-wrap { padding: 14px; }
   .spark { width: 100%; height: 90px; display: block; }
 
@@ -236,6 +274,7 @@
   <button data-tab="evolucao"><span class="ic">📈</span>Evolução</button>
 </div></nav>
 <div id="sheet"></div>
+<div id="menu"></div>
 <div class="toast" id="toast"></div>
 <input type="file" id="importFile" accept="application/json,.json,text/plain,.txt" hidden>
 
@@ -280,50 +319,118 @@ function today() { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
 
 /* ========== Regras dos hábitos ========== */
+// Cada hábito pode ser de dois tipos:
+//  - dias fixos (mode 'days'): você escolhe os dias da semana;
+//  - meta por semana (mode 'week'): X vezes por semana, em qualquer dia (semana de domingo a sábado).
+// Qualquer dia pode ser marcado como "Impossível": não ganha nem perde. Limite: 2 por mês em cada hábito.
+const SKIP = 'x', SKIP_LIMIT = 2;
 const habitById = id => state.habits.find(h => h.id === id);
-const isScheduled = (h, d) => h.days.includes(d.getDay());
-const isDone = (h, k) => !!(state.log[h.id] && state.log[h.id][k]);
+const isWeekly = h => h.mode === 'week';
+const markOf = (h, k) => state.log[h.id] ? state.log[h.id][k] : undefined;
+const isDone = (h, k) => markOf(h, k) === true;
+const isSkip = (h, k) => markOf(h, k) === SKIP;
+const isScheduled = (h, d) => isWeekly(h) || h.days.includes(d.getDay());
 
-function toggle(h, k) {
+function setMark(h, k, val) {
   if (!state.log[h.id]) state.log[h.id] = {};
-  if (state.log[h.id][k]) delete state.log[h.id][k];
-  else state.log[h.id][k] = true;
+  if (val === undefined) delete state.log[h.id][k]; else state.log[h.id][k] = val;
   save();
 }
+function toggle(h, k) { setMark(h, k, isDone(h, k) ? undefined : true); }
 
-// Sequência atual: dias programados seguidos em que o hábito foi feito.
-// Se hoje ainda não foi feito, não quebra a sequência (o dia ainda não acabou).
+// Quantos dias "Impossível" o hábito já usou no mês desse dia
+function skipsInMonth(h, k) {
+  const ym = k.slice(0, 7), log = state.log[h.id] || {};
+  return Object.keys(log).filter(x => x.slice(0, 7) === ym && log[x] === SKIP).length;
+}
+const canSkip = (h, k) => isSkip(h, k) || skipsInMonth(h, k) < SKIP_LIMIT;
+
+// ---- meta por semana ----
+const weekStartOf = d => addDays(d, -d.getDay());
+// Resultado de uma semana: quantas vezes fez, qual a meta e se a semana já acabou.
+// A meta diminui 1 para cada dia "Impossível" e é proporcional na semana em que o hábito foi criado.
+function weekInfo(h, ws) {
+  const created = fromKey(h.created), t = today();
+  let done = 0, skips = 0, avail = 0;
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(ws, i); if (d < created) continue;
+    avail++;
+    const k = dkey(d);
+    if (isDone(h, k)) done++; else if (isSkip(h, k)) skips++;
+  }
+  const target = Math.max(0, Math.min(h.target || 1, avail) - skips);
+  return { done, target, complete: addDays(ws, 6) < t, met: done >= target };
+}
+
+// ---- sequências ----
+// Dias fixos: dias programados seguidos feitos. Meta semanal: semanas seguidas com a meta cumprida.
+// "Impossível" não conta nem quebra. Hoje (ou a semana atual) só conta se já foi cumprido.
 function currentStreak(h) {
   const start = fromKey(h.created);
-  let d = today(), n = 0;
+  let n = 0;
+  if (isWeekly(h)) {
+    let ws = weekStartOf(today());
+    const cur = weekInfo(h, ws);
+    if (cur.met && cur.target > 0) n++;
+    for (ws = addDays(ws, -7); ws >= weekStartOf(start); ws = addDays(ws, -7)) {
+      const w = weekInfo(h, ws);
+      if (w.target === 0) continue;
+      if (w.met) n++; else break;
+    }
+    return n;
+  }
+  let d = today();
   if (isScheduled(h, d) && !isDone(h, dkey(d))) d = addDays(d, -1);
   for (let i = 0; i < 3650 && d >= start; i++, d = addDays(d, -1)) {
-    if (!isScheduled(h, d)) continue;
-    if (isDone(h, dkey(d))) n++; else break;
+    const k = dkey(d);
+    if (!isScheduled(h, d) || isSkip(h, k)) continue;
+    if (isDone(h, k)) n++; else break;
   }
   return n;
 }
 function bestStreak(h) {
-  let d = fromKey(h.created), end = today(), run = 0, best = 0;
-  while (d <= end) {
-    if (isScheduled(h, d)) {
-      if (isDone(h, dkey(d))) { run++; best = Math.max(best, run); }
-      else if (dkey(d) !== dkey(end)) run = 0;
+  let run = 0, best = 0;
+  const end = today();
+  if (isWeekly(h)) {
+    for (let ws = weekStartOf(fromKey(h.created)); ws <= end; ws = addDays(ws, 7)) {
+      const w = weekInfo(h, ws);
+      if (w.target === 0) continue;
+      if (w.met) { run++; best = Math.max(best, run); }
+      else if (w.complete) run = 0;
     }
-    d = addDays(d, 1);
+    return best;
+  }
+  for (let d = fromKey(h.created); d <= end; d = addDays(d, 1)) {
+    const k = dkey(d);
+    if (!isScheduled(h, d) || isSkip(h, k)) continue;
+    if (isDone(h, k)) { run++; best = Math.max(best, run); }
+    else if (k !== dkey(end)) run = 0;
   }
   return best;
 }
-function totalDone(h) { return Object.keys(state.log[h.id] || {}).length; }
+function streakTxt(h, n) {
+  return isWeekly(h) ? n + (n === 1 ? ' semana seguida' : ' semanas seguidas')
+                     : n + (n === 1 ? ' dia seguido' : ' dias seguidos');
+}
+function totalDone(h) { const log = state.log[h.id] || {}; return Object.keys(log).filter(k => log[k] === true).length; }
 
-// Força do hábito (curva de patrimônio): começa em 100% e rende juros compostos.
-// Feito: +1% (×1,01). Não feito num dia programado: −2% (×0,98). Sem limite.
-// Hoje só conta se já foi feito (o dia ainda não acabou). Dias de folga não mudam nada.
+// Força do hábito (curva de evolução): começa em 100% e rende juros compostos. Sem limite.
+// Feito: +1% (×1,01).
+// Dias fixos: não feito num dia programado: −2% (×0,98). Hoje só conta depois que o dia acaba.
+// Meta semanal: no sábado, depois que a semana acaba, −2% para cada vez que faltou para a meta.
+// "Impossível" e dias de folga não mudam nada.
 const GAIN = 1.01, LOSS = 0.98;
 function dayFactor(h, d, k, todayKey) {
-  if (isDone(h, k)) return GAIN;
-  if (isScheduled(h, d) && k !== todayKey) return LOSS;
-  return 1;
+  let f = isDone(h, k) ? GAIN : 1;
+  if (isWeekly(h)) {
+    if (d.getDay() === 6 && k !== todayKey) {
+      const w = weekInfo(h, weekStartOf(d));
+      f *= Math.pow(LOSS, Math.max(0, w.target - w.done));
+    }
+    return f;
+  }
+  if (f === 1 && !isSkip(h, k) && isScheduled(h, d) && k !== todayKey) f = LOSS;
+  return f;
 }
 // Retorna o valor dia a dia (em %), para o gráfico.
 function strengthSeries(h) {
@@ -339,7 +446,7 @@ function strengthSeries(h) {
 }
 function strength(h) { const s = strengthSeries(h); return s.length ? s[s.length - 1].v : 100; }
 
-// Curva total: uma carteira só, que recebe o +1% / −2% de todos os hábitos.
+// Curva total: um valor só, que recebe o +1% / −2% de todos os hábitos.
 function totalSeries() {
   if (!state.habits.length) return [];
   const tk = dkey(today()), end = today();
@@ -358,7 +465,7 @@ function fmtPct(v) {
   return v.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
 }
 
-/* ========== Gráfico de curva de patrimônio (escala logarítmica) ========== */
+/* ========== Gráfico da curva de evolução (escala logarítmica) ========== */
 function niceTicks(lo, hi) {
   const t = [];
   if (hi / lo > 4) { // faixa grande: 1, 2, 5, 10, 20, 50...
@@ -404,7 +511,7 @@ function equityChart(series, color) {
   const pts = series.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
   const bottom = T + ph;
   const last = series[n];
-  return `<svg class="equity" viewBox="0 0 ${W} ${H}" role="img" aria-label="Curva de patrimônio">
+  return `<svg class="equity" viewBox="0 0 ${W} ${H}" role="img" aria-label="Curva de evolução">
     ${g}
     <polygon points="${L},${bottom} ${pts} ${x(n).toFixed(1)},${bottom}" style="fill:${color};fill-opacity:.12"/>
     <polyline points="${pts}" fill="none" style="stroke:${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
@@ -420,19 +527,29 @@ function chartHeader(series) {
 }
 
 // Taxa de conclusão de um período (só dias programados; hoje só conta se já foi feito).
+// Meta semanal: compara com a meta de cada semana; a semana atual só conta o que já foi feito.
 function rate(h, from, to) {
   const created = fromKey(h.created), t = dkey(today());
   let sched = 0, done = 0;
+  if (isWeekly(h)) {
+    for (let ws = weekStartOf(from); ws <= to; ws = addDays(ws, 7)) {
+      if (addDays(ws, 6) < created) continue;
+      const w = weekInfo(h, ws), c = Math.min(w.done, w.target);
+      if (w.complete) { sched += w.target; done += c; } else { sched += c; done += c; }
+    }
+    return { sched, done };
+  }
   for (let d = new Date(from); d <= to; d = addDays(d, 1)) {
     if (d < created || !isScheduled(h, d)) continue;
     const k = dkey(d), ok = isDone(h, k);
-    if (k === t && !ok) continue;
+    if (isSkip(h, k) || (k === t && !ok)) continue;
     sched++; if (ok) done++;
   }
   return { sched, done };
 }
 
 function daysLabel(h) {
+  if (isWeekly(h)) return (h.target || 1) + 'x por semana';
   if (h.days.length === 7) return 'Todos os dias';
   const s = [...h.days].sort().join('');
   if (s === '12345') return 'Dias úteis';
@@ -472,7 +589,12 @@ function soft(color) { return color + '22'; }
 function renderHoje() {
   const t = today(), k = dkey(t);
   const list = state.habits.filter(h => isScheduled(h, t));
-  const done = list.filter(h => isDone(h, k)).length;
+  // Entram na contagem do dia: hábitos não marcados como impossível e,
+  // na meta semanal, só se a meta ainda não foi cumprida (ou se já fez hoje).
+  const ws = weekStartOf(t);
+  const counts = h => !isSkip(h, k) && (!isWeekly(h) || isDone(h, k) || !weekInfo(h, ws).met);
+  const counted = list.filter(counts);
+  const done = counted.filter(h => isDone(h, k)).length;
   const dateTxt = DOW_FULL[t.getDay()] + ', ' + t.getDate() + ' de ' + MONTHS[t.getMonth()];
   let html = `<h1>Hoje</h1><p class="sub">${dateTxt[0].toUpperCase() + dateTxt.slice(1)}</p>`;
   const bk = backupInfo();
@@ -490,20 +612,27 @@ function renderHoje() {
   if (!list.length) {
     return html + `<div class="card empty-state"><div class="big">☕</div><p>Nenhum hábito programado para hoje.<br>Aproveite o descanso!</p></div>`;
   }
-  const pct = done / list.length, C = 2 * Math.PI * 28;
+  const pct = counted.length ? done / counted.length : 1, C = 2 * Math.PI * 28;
   const msg = pct === 1 ? 'Tudo feito hoje! 🎉' : pct >= .5 ? 'Falta pouco, continue!' : 'Um passo de cada vez.';
   html += `<div class="card progress">
     <svg class="ring" viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="28"/>
       <circle class="fg" cx="32" cy="32" r="28" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}"/></svg>
-    <div><strong>${done} de ${list.length} feitos</strong><span>${msg}</span></div></div>`;
+    <div><strong>${done} de ${counted.length} feitos</strong><span>${msg}</span></div></div>`;
   html += list.map(h => {
-    const on = isDone(h, k), st = currentStreak(h);
-    return `<div class="card habit">
+    const on = isDone(h, k), skip = isSkip(h, k), st = currentStreak(h);
+    let meta;
+    if (skip) meta = '⛔ Impossível hoje';
+    else if (isWeekly(h)) {
+      const w = weekInfo(h, ws);
+      meta = (w.met ? '✅ Meta da semana cumprida' : `${w.done} de ${w.target} nesta semana`) + (st ? ' · 🔥 ' + st : '');
+    } else meta = st ? '🔥 ' + streakTxt(h, st) : 'Comece sua sequência hoje';
+    return `<div class="card habit ${skip ? 'skipped' : ''}">
       <div class="emoji" style="background:${soft(h.color)}">${h.emoji}</div>
       <div class="info" data-act="open" data-id="${h.id}">
         <div class="name">${esc(h.name)}</div>
-        <div class="meta">${st ? '🔥 ' + st + (st === 1 ? ' dia seguido' : ' dias seguidos') : 'Comece sua sequência hoje'}</div>
+        <div class="meta">${meta}</div>
       </div>
+      <button class="more" data-act="menu" data-id="${h.id}" data-k="${k}" aria-label="Mais opções">⋯</button>
       <button class="check ${on ? 'on' : ''}" data-act="check" data-id="${h.id}" aria-label="Marcar como feito"
         style="${on ? `background:${h.color};border-color:${h.color}` : ''}">${CHECK_SVG}</button>
     </div>`;
@@ -547,8 +676,8 @@ function renderEvolucao() {
       `<span>${i === 7 ? 'Esta' : w.from.getDate() + '/' + (w.from.getMonth() + 1)}</span>`).join('')}</div></div>`;
 
     const total = totalSeries();
-    html += `<h2>Curva de patrimônio</h2><div class="card eq-wrap">${chartHeader(total)}${equityChart(total, 'var(--accent)')}</div>
-      <p class="hint">Soma de todos os hábitos. Começa em 100%. Cada hábito feito: +1%. Cada hábito não feito num dia programado: −2%. Os valores se acumulam (juros compostos) e não têm limite. Escala logarítmica.</p>`;
+    html += `<h2>Curva de evolução</h2><div class="card eq-wrap">${chartHeader(total)}${equityChart(total, 'var(--accent)')}</div>
+      <p class="hint">Soma de todos os hábitos. Começa em 100%. Cada hábito feito: +1%. Não feito num dia programado: −2%. Na meta semanal: no fim da semana, −2% para cada vez que faltou. Dia impossível: não muda nada. Os valores se acumulam (juros compostos) e não têm limite. Escala logarítmica.</p>`;
 
     if (rankOpen && !habitById(rankOpen)) rankOpen = null;
     const ranked = state.habits.map(h => ({ h, s: strength(h) })).sort((a, b) => b.s - a.s);
@@ -591,14 +720,17 @@ function renderDetail(id) {
   for (let day = 1; day <= daysInMonth; day++) {
     const d = new Date(y, m, day), k = dkey(d), done = isDone(h, k);
     const locked = d > t || d < created;
-    let cls = done ? 'done' : locked ? 'locked' : isScheduled(h, d) ? '' : 'off';
+    let cls = done ? 'done' : isSkip(h, k) ? 'skip' : locked ? 'locked'
+      : isWeekly(h) ? 'free' : isScheduled(h, d) ? '' : 'off';
     if (k === tk) cls += ' today';
     cells += `<button class="${cls}" ${locked ? 'disabled' : `data-act="day" data-id="${h.id}" data-k="${k}"`}
       aria-label="${day} de ${MONTHS_FULL[m]}" style="${done ? 'background:' + h.color + ';border-color:' + h.color : ''}">${day}</button>`;
   }
   const canPrev = calMonth > firstMonth, canNext = calMonth < thisMonth;
+  const skipsUsed = skipsInMonth(h, dkey(calMonth));
+  const wk = isWeekly(h) ? weekInfo(h, weekStartOf(t)) : null;
 
-  // curva de patrimônio do hábito
+  // curva de evolução do hábito
   const series = strengthSeries(h);
 
   return `<header><button class="back" data-act="close" aria-label="Voltar">‹</button>
@@ -606,8 +738,8 @@ function renderDetail(id) {
     <div class="content">
       ${h.why ? `<div class="card why">“${esc(h.why)}”</div>` : ''}
       <div class="stats">
-        <div class="card stat"><div class="v">🔥 ${currentStreak(h)}</div><div class="k">Sequência atual</div></div>
-        <div class="card stat"><div class="v">🏆 ${bestStreak(h)}</div><div class="k">Melhor sequência</div></div>
+        <div class="card stat"><div class="v">🔥 ${currentStreak(h)}</div><div class="k">${isWeekly(h) ? 'Semanas seguidas' : 'Sequência atual'}</div></div>
+        <div class="card stat"><div class="v">🏆 ${bestStreak(h)}</div><div class="k">${isWeekly(h) ? 'Melhor (semanas)' : 'Melhor sequência'}</div></div>
         <div class="card stat"><div class="v">${fmtPct(strength(h))}</div><div class="k">Força do hábito</div></div>
         <div class="card stat"><div class="v">${r30.sched ? Math.round(r30.done / r30.sched * 100) : 0}%</div><div class="k">Últimos 30 dias</div></div>
       </div>
@@ -622,10 +754,12 @@ function renderDetail(id) {
         <div class="cal-grid cal-days">${cells}</div>
         <div class="cal-legend">
           <span><i style="background:${h.color}"></i>Feito</span>
-          <span><i class="miss"></i>Não feito</span>
-          <span><i class="rest"></i>Folga</span>
+          ${isWeekly(h) ? '' : '<span><i class="miss"></i>Não feito</span><span><i class="rest"></i>Folga</span>'}
+          <span><i class="skipi"></i>Impossível</span>
         </div>
-        <p class="hint" style="margin:8px 0 0;text-align:center">Toque num dia para marcar ou desmarcar</p>
+        <p class="hint" style="margin:8px 0 0;text-align:center">
+          ${wk ? `Esta semana: ${wk.done} de ${wk.target} · ` : ''}Impossível em ${MONTHS_FULL[m]}: ${skipsUsed} de ${SKIP_LIMIT}<br>
+          Toque num dia para marcar como feito ou impossível</p>
       </div>
       <h2>Curva do hábito</h2>
       <div class="card eq-wrap">${chartHeader(series)}${equityChart(series, h.color)}</div>
@@ -641,8 +775,10 @@ function renderDetail(id) {
 let form = null;
 function openForm(id) {
   const h = id ? habitById(id) : null;
-  form = h ? { id: h.id, name: h.name, emoji: h.emoji, color: h.color, days: [...h.days], why: h.why || '' }
-           : { id: null, name: '', emoji: EMOJIS[0], color: COLORS[0], days: [0, 1, 2, 3, 4, 5, 6], why: '' };
+  form = h ? { id: h.id, name: h.name, emoji: h.emoji, color: h.color, days: [...h.days], why: h.why || '',
+               mode: h.mode || 'days', target: h.target || 3 }
+           : { id: null, name: '', emoji: EMOJIS[0], color: COLORS[0], days: [0, 1, 2, 3, 4, 5, 6], why: '',
+               mode: 'days', target: 3 };
   showSheet(renderForm());
 }
 function renderForm() {
@@ -655,9 +791,23 @@ function renderForm() {
       <div class="grid-pick">${EMOJIS.map(e => `<button data-act="emoji" data-v="${e}" class="${e === form.emoji ? 'sel' : ''}">${e}</button>`).join('')}</div>
       <label class="lbl">Cor</label>
       <div class="colors">${COLORS.map(c => `<button data-act="color" data-v="${c}" class="${c === form.color ? 'sel' : ''}" style="background:${c}" aria-label="cor"></button>`).join('')}</div>
+      <label class="lbl">Como você quer fazer?</label>
+      <div class="seg">
+        <button data-act="mode" data-v="days" class="${form.mode === 'days' ? 'sel' : ''}">Dias fixos</button>
+        <button data-act="mode" data-v="week" class="${form.mode === 'week' ? 'sel' : ''}">Vezes por semana</button>
+      </div>
+      ${form.mode === 'days' ? `
       <label class="lbl">Em quais dias?</label>
       <div class="days">${DOW.map((l, i) => `<button data-act="dow" data-v="${i}" class="${form.days.includes(i) ? 'sel' : ''}">${l}</button>`).join('')}</div>
-      <p class="hint">Dias não marcados são folga: não quebram sua sequência.</p>
+      <p class="hint">Dias não marcados são folga: não quebram sua sequência.</p>` : `
+      <label class="lbl">Quantas vezes por semana?</label>
+      <div class="stepper">
+        <button data-act="target" data-v="-1" ${form.target <= 1 ? 'disabled' : ''} aria-label="Menos">−</button>
+        <span>${form.target}x por semana</span>
+        <button data-act="target" data-v="1" ${form.target >= 6 ? 'disabled' : ''} aria-label="Mais">+</button>
+      </div>
+      <p class="hint">Faça em qualquer dia, de domingo a sábado. No fim da semana, cada vez que faltou para a meta: −2%.</p>`}
+      <p class="hint">Se algum dia for impossível fazer, marque como <b>Impossível</b>: não ganha nem perde. Limite: ${SKIP_LIMIT} por mês.</p>
       <label class="lbl" for="f-why">Por que esse hábito é importante para você? <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
       <textarea id="f-why" maxlength="200" placeholder="Ex.: Quero ter mais energia durante o dia">${esc(form.why)}</textarea>
       <div style="margin-top:24px"><button class="btn" data-act="saveForm">${form.id ? 'Salvar alterações' : 'Criar hábito'}</button></div>
@@ -671,13 +821,14 @@ function saveForm() {
   syncFormInputs();
   const name = form.name.trim();
   if (!name) { toast('Dê um nome ao hábito'); document.getElementById('f-name').focus(); return; }
-  if (!form.days.length) { toast('Escolha pelo menos um dia'); return; }
+  if (form.mode === 'days' && !form.days.length) { toast('Escolha pelo menos um dia'); return; }
+  const rule = { mode: form.mode, target: form.target, days: form.mode === 'days' ? form.days : [0, 1, 2, 3, 4, 5, 6] };
   if (form.id) {
-    Object.assign(habitById(form.id), { name, emoji: form.emoji, color: form.color, days: form.days, why: form.why.trim() });
+    Object.assign(habitById(form.id), { name, emoji: form.emoji, color: form.color, why: form.why.trim() }, rule);
     toast('Hábito atualizado');
   } else {
-    state.habits.push({ id: 'h' + Date.now().toString(36), name, emoji: form.emoji, color: form.color,
-      days: form.days, why: form.why.trim(), created: dkey(today()) });
+    state.habits.push(Object.assign({ id: 'h' + Date.now().toString(36), name, emoji: form.emoji, color: form.color,
+      why: form.why.trim(), created: dkey(today()) }, rule));
     toast('Hábito criado 🌱');
   }
   save(); form = null; closeSheet(); render();
@@ -723,6 +874,26 @@ document.getElementById('importFile').addEventListener('change', e => {
   reader.readAsText(f); e.target.value = '';
 });
 
+/* ========== Menu de um dia (Feito / Impossível / Limpar) ========== */
+let menuCtx = null;
+function openMenu(id, k) {
+  const h = habitById(id); if (!h) return;
+  menuCtx = { id, k };
+  const d = fromKey(k), month = MONTHS_FULL[d.getMonth()];
+  const used = skipsInMonth(h, k), allowed = canSkip(h, k), marked = markOf(h, k) !== undefined;
+  const when = k === dkey(today()) ? 'Hoje' : `${d.getDate()} de ${month}`;
+  document.getElementById('menu').innerHTML = `<div class="menu-bg" data-act="menuClose"></div>
+    <div class="menu" role="dialog" aria-label="Marcar dia">
+      <div class="menu-title">${h.emoji} ${esc(h.name)} · ${when}</div>
+      <button class="opt ${isDone(h, k) ? 'cur' : ''}" data-act="setDone"><span>✅</span><div><b>Feito</b><small>+1%</small></div></button>
+      <button class="opt ${isSkip(h, k) ? 'cur' : ''}" data-act="setSkip" ${allowed ? '' : 'disabled'}><span>⛔</span>
+        <div><b>Impossível</b><small>${allowed ? 'Não ganha nem perde' : 'Limite do mês atingido'} · usados em ${month}: ${used} de ${SKIP_LIMIT}</small></div></button>
+      ${marked ? '<button class="opt" data-act="setClear"><span>↩️</span><div><b>Limpar</b><small>Voltar a não marcado</small></div></button>' : ''}
+      <button class="cancel" data-act="menuClose">Cancelar</button>
+    </div>`;
+}
+function closeMenu() { menuCtx = null; document.getElementById('menu').innerHTML = ''; render(); }
+
 /* ========== Navegação ========== */
 let sheetId = null;
 function showSheet(html) {
@@ -760,7 +931,17 @@ document.addEventListener('click', e => {
         save(); closeSheet(); toast('Hábito excluído');
       }
       break;
-    case 'day': toggle(habitById(id), k); render(); break;
+    case 'day': case 'menu': openMenu(id, k); break;
+    case 'setDone': { const h = habitById(menuCtx.id); setMark(h, menuCtx.k, true); closeMenu(); break; }
+    case 'setSkip': {
+      const h = habitById(menuCtx.id);
+      if (!canSkip(h, menuCtx.k)) { toast(`Limite de ${SKIP_LIMIT} dias impossíveis no mês já usado`); break; }
+      setMark(h, menuCtx.k, SKIP); closeMenu(); break;
+    }
+    case 'setClear': setMark(habitById(menuCtx.id), menuCtx.k, undefined); closeMenu(); break;
+    case 'menuClose': closeMenu(); break;
+    case 'mode': syncFormInputs(); form.mode = v; showSheet(renderForm()); break;
+    case 'target': syncFormInputs(); form.target = Math.min(6, Math.max(1, form.target + Number(v))); showSheet(renderForm()); break;
     case 'rank': rankOpen = rankOpen === id ? null : id; render(); break;
     case 'emoji': syncFormInputs(); form.emoji = v; showSheet(renderForm()); break;
     case 'color': syncFormInputs(); form.color = v; showSheet(renderForm()); break;
