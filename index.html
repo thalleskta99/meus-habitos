@@ -392,7 +392,10 @@ function equityChart(series, color) {
     g += `<text x="${L - 6}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" style="fill:var(--muted);font-size:10px">${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%</text>`;
   });
   // datas no eixo X: início, meio e fim
-  const idx = n >= 2 ? [0, Math.round(n / 2), n] : [0, n];
+  // (não repete a mesma data duas vezes)
+  const idx = (n >= 2 ? [0, Math.round(n / 2), n] : [0, n])
+    .filter((i, j, arr) => j === 0 || series[i].k !== series[arr[j - 1]].k);
+  if (idx.length > 2 && series[idx[1]].k === series[idx[2]].k) idx.splice(1, 1);
   idx.forEach((i, j) => {
     const d = fromKey(series[i].k);
     const anchor = j === 0 ? 'start' : j === idx.length - 1 ? 'end' : 'middle';

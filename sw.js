@@ -1,5 +1,5 @@
 // Guarda o app no celular para funcionar sem internet
-const CACHE = 'habitos-v1';
+const CACHE = 'habitos-v2';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -9,9 +9,12 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
-  // Tenta a internet primeiro (para pegar atualizações); sem internet, usa a cópia guardada
+  // Tenta a internet primeiro, sempre conferindo se há versão nova (sem usar cópia velha do navegador).
+  // Sem internet, usa a cópia guardada.
+  const sameSite = new URL(e.request.url).origin === location.origin;
+  const net = sameSite ? fetch(e.request.url, { cache: 'no-cache' }) : fetch(e.request);
   e.respondWith(
-    fetch(e.request).then(r => {
+    net.then(r => {
       const copy = r.clone();
       caches.open(CACHE).then(c => c.put(e.request, copy));
       return r;
