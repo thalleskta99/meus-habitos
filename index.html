@@ -150,13 +150,27 @@
   .stat { padding: 14px; }
   .stat .v { font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
   .stat .k { color: var(--muted); font-size: 13px; }
-  .heat-wrap { padding: 14px; }
-  .heat { display: grid; grid-template-rows: repeat(7, 1fr); grid-auto-flow: column; gap: 3px; }
-  .heat button { aspect-ratio: 1; border-radius: 4px; background: var(--empty); padding: 0; }
-  .heat button.off { background: transparent; border: 1px dashed var(--line); }
-  .heat button.before, .heat button.future { visibility: hidden; }
-  .heat button.today { outline: 2px solid var(--text); outline-offset: 1px; }
-  .heat-legend { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 8px; }
+  /* calendário mensal */
+  .cal { padding: 12px 14px 14px; }
+  .cal-head { display: flex; align-items: center; margin-bottom: 8px; }
+  .cal-title { flex: 1; text-align: center; font-weight: 600; font-size: 16px; }
+  .cal-nav { width: 40px; height: 40px; border-radius: 10px; font-size: 24px; line-height: 1; color: var(--text); }
+  .cal-nav:disabled { opacity: .25; cursor: default; }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+  .cal-dow span { text-align: center; font-size: 12px; font-weight: 600; color: var(--muted); padding: 2px 0 4px; }
+  .cal-days button {
+    aspect-ratio: 1; border-radius: 50%; padding: 0; font-size: 14px; font-weight: 500;
+    border: 1.5px solid var(--line); background: transparent; color: var(--text);
+  }
+  .cal-days button.done { color: #fff; font-weight: 700; }
+  .cal-days button.off { border-color: transparent; background: var(--empty); color: var(--muted); }
+  .cal-days button.locked { border-color: transparent; color: var(--muted); opacity: .45; cursor: default; }
+  .cal-days button.today { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+  .cal-legend { display: flex; justify-content: center; gap: 16px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .cal-legend span { display: flex; align-items: center; gap: 6px; }
+  .cal-legend i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+  .cal-legend i.miss { border: 1.5px solid var(--line); }
+  .cal-legend i.rest { background: var(--empty); }
   .spark-wrap { padding: 14px; }
   .spark { width: 100%; height: 90px; display: block; }
 
@@ -233,6 +247,8 @@ const COLORS = ['#3f7d5c','#2f6db5','#8a5cc7','#d0663d','#c9a227','#c4487a','#2a
 const DOW = ['D','S','T','Q','Q','S','S'];
 const DOW_FULL = ['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
 const MONTHS = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+const MONTHS_FULL = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+let calMonth = null; // mês mostrado no calendário do hábito
 
 function load() {
   try {
@@ -559,16 +575,25 @@ function renderDetail(id) {
   const t = today(), tk = dkey(t), created = fromKey(h.created);
   const r30 = rate(h, addDays(t, -29), t);
 
-  // mapa de calor: 17 semanas, terminando no sábado desta semana
-  const WEEKS = 17, end = addDays(t, 6 - t.getDay()), start = addDays(end, -(WEEKS * 7 - 1));
+  // calendário do mês (com setas para mudar de mês)
+  if (!calMonth) calMonth = new Date(t.getFullYear(), t.getMonth(), 1);
+  const firstMonth = new Date(created.getFullYear(), created.getMonth(), 1);
+  const thisMonth = new Date(t.getFullYear(), t.getMonth(), 1);
+  if (calMonth < firstMonth) calMonth = firstMonth;
+  if (calMonth > thisMonth) calMonth = thisMonth;
+  const y = calMonth.getFullYear(), m = calMonth.getMonth();
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
   let cells = '';
-  for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
-    const k = dkey(d), done = isDone(h, k);
-    let cls = d > t ? 'future' : d < created ? 'before' : (!isScheduled(h, d) && !done) ? 'off' : '';
+  for (let i = 0; i < calMonth.getDay(); i++) cells += '<span></span>'; // espaços antes do dia 1
+  for (let day = 1; day <= daysInMonth; day++) {
+    const d = new Date(y, m, day), k = dkey(d), done = isDone(h, k);
+    const locked = d > t || d < created;
+    let cls = done ? 'done' : locked ? 'locked' : isScheduled(h, d) ? '' : 'off';
     if (k === tk) cls += ' today';
-    cells += `<button class="${cls}" data-act="day" data-id="${h.id}" data-k="${k}" aria-label="${k}"
-      style="${done ? 'background:' + h.color : ''}"></button>`;
+    cells += `<button class="${cls}" ${locked ? 'disabled' : `data-act="day" data-id="${h.id}" data-k="${k}"`}
+      aria-label="${day} de ${MONTHS_FULL[m]}" style="${done ? 'background:' + h.color + ';border-color:' + h.color : ''}">${day}</button>`;
   }
+  const canPrev = calMonth > firstMonth, canNext = calMonth < thisMonth;
 
   // curva de patrimônio do hábito
   const series = strengthSeries(h);
@@ -584,8 +609,21 @@ function renderDetail(id) {
         <div class="card stat"><div class="v">${r30.sched ? Math.round(r30.done / r30.sched * 100) : 0}%</div><div class="k">Últimos 30 dias</div></div>
       </div>
       <h2>Calendário</h2>
-      <div class="card heat-wrap"><div class="heat">${cells}</div>
-        <div class="heat-legend"><span>${start.getDate()} ${MONTHS[start.getMonth()]}</span><span>Toque num dia para marcar ou desmarcar</span></div></div>
+      <div class="card cal">
+        <div class="cal-head">
+          <button class="cal-nav" data-act="calPrev" ${canPrev ? '' : 'disabled'} aria-label="Mês anterior">‹</button>
+          <span class="cal-title">${MONTHS_FULL[m][0].toUpperCase() + MONTHS_FULL[m].slice(1)} ${y}</span>
+          <button class="cal-nav" data-act="calNext" ${canNext ? '' : 'disabled'} aria-label="Próximo mês">›</button>
+        </div>
+        <div class="cal-grid cal-dow">${DOW.map(l => `<span>${l}</span>`).join('')}</div>
+        <div class="cal-grid cal-days">${cells}</div>
+        <div class="cal-legend">
+          <span><i style="background:${h.color}"></i>Feito</span>
+          <span><i class="miss"></i>Não feito</span>
+          <span><i class="rest"></i>Folga</span>
+        </div>
+        <p class="hint" style="margin:8px 0 0;text-align:center">Toque num dia para marcar ou desmarcar</p>
+      </div>
       <h2>Curva do hábito</h2>
       <div class="card eq-wrap">${chartHeader(series)}${equityChart(series, h.color)}</div>
       <p class="hint">${daysLabel(h)} · ${totalDone(h)} ${totalDone(h) === 1 ? 'vez feito' : 'vezes feito'} no total · criado em ${created.getDate()} ${MONTHS[created.getMonth()]} ${created.getFullYear()}</p>
@@ -707,7 +745,9 @@ document.addEventListener('click', e => {
   const { act, id, v, k } = el.dataset;
   switch (act) {
     case 'check': toggle(habitById(id), dkey(today())); if (navigator.vibrate) navigator.vibrate(15); render(); break;
-    case 'open': sheetId = id; render(); break;
+    case 'open': sheetId = id; calMonth = null; render(); break;
+    case 'calPrev': calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); render(); break;
+    case 'calNext': calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); render(); break;
     case 'close': closeSheet(); break;
     case 'new': openForm(null); break;
     case 'edit': sheetId = null; openForm(id); break;
