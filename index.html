@@ -176,6 +176,21 @@
   .rank .p { width: 40px; text-align: right; font-weight: 600; font-size: 14px; }
   .backup { padding: 16px; }
   .backup p { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+  .backup .last { color: var(--text); font-weight: 600; }
+  .backup .last.late { color: var(--danger); }
+
+  /* aviso de cópia atrasada */
+  .banner {
+    display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 16px;
+    border-color: var(--danger);
+  }
+  .banner .txt { flex: 1; font-size: 14px; }
+  .banner .txt strong { display: block; font-size: 15px; }
+  .banner .go {
+    background: var(--danger); color: #fff; font-weight: 600; font-size: 14px;
+    padding: 9px 14px; border-radius: 10px; flex: none;
+  }
+  @media (prefers-color-scheme: dark) { .banner .go { color: #1e1210; } }
 
   .toast {
     position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%);
@@ -194,7 +209,7 @@
 </div></nav>
 <div id="sheet"></div>
 <div class="toast" id="toast"></div>
-<input type="file" id="importFile" accept="application/json,.json" hidden>
+<input type="file" id="importFile" accept="application/json,.json,text/plain,.txt" hidden>
 
 <script>
 /* ========== Dados ========== */
@@ -218,6 +233,12 @@ function save() {
 }
 let state = load();
 let tab = 'hoje';
+
+// Data da última cópia de segurança (guardada à parte dos hábitos)
+const BKEY = 'meus-habitos.ultimaCopia';
+const BACKUP_DAYS = 7; // depois de quantos dias o app avisa
+function getLastBackup() { try { return localStorage.getItem(BKEY); } catch (e) { return null; } }
+function setLastBackup() { try { localStorage.setItem(BKEY, dkey(today())); } catch (e) {} }
 
 /* ========== Datas ========== */
 function dkey(d) {
@@ -303,6 +324,21 @@ function daysLabel(h) {
   return h.days.slice().sort().map(i => DOW_FULL[i].slice(0, 3)).join(', ');
 }
 
+/* ========== Situação da cópia de segurança ========== */
+function daysBetween(a, b) { return Math.round((b - a) / 86400000); }
+function backupInfo() {
+  const last = getLastBackup();
+  if (last) {
+    const n = daysBetween(fromKey(last), today());
+    const txt = n === 0 ? 'hoje' : n === 1 ? 'ontem' : 'há ' + n + ' dias';
+    return { never: false, days: n, txt: 'Última cópia: ' + txt, late: n >= BACKUP_DAYS };
+  }
+  // Nunca salvou: só avisa depois de uma semana usando o app
+  const oldest = state.habits.reduce((m, h) => h.created < m ? h.created : m, dkey(today()));
+  const using = daysBetween(fromKey(oldest), today());
+  return { never: true, days: using, txt: 'Você ainda não salvou nenhuma cópia', late: state.habits.length > 0 && using >= BACKUP_DAYS };
+}
+
 /* ========== Utilitários ========== */
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -323,6 +359,12 @@ function renderHoje() {
   const done = list.filter(h => isDone(h, k)).length;
   const dateTxt = DOW_FULL[t.getDay()] + ', ' + t.getDate() + ' de ' + MONTHS[t.getMonth()];
   let html = `<h1>Hoje</h1><p class="sub">${dateTxt[0].toUpperCase() + dateTxt.slice(1)}</p>`;
+  const bk = backupInfo();
+  if (bk.late) {
+    html += `<div class="card banner"><div class="txt"><strong>💾 Hora de salvar uma cópia</strong>
+      ${bk.never ? 'Você ainda não salvou nenhuma cópia dos seus hábitos.' : 'Sua última cópia foi há ' + bk.days + ' dias.'}</div>
+      <button class="go" data-act="export">Salvar</button></div>`;
+  }
 
   if (!state.habits.length) {
     return html + `<div class="card empty-state"><div class="big">🌱</div>
@@ -394,8 +436,10 @@ function renderEvolucao() {
        <span class="meter"><i style="width:${s}%;background:${h.color}"></i></span><span class="p">${s}%</span></div>`).join('')}</div>
       <p class="hint">A força sobe quando você é constante e cai aos poucos quando falha. Um dia perdido não zera seu progresso.</p>`;
   }
+  const bk = backupInfo();
   html += `<h2>Cópia de segurança</h2><div class="card backup">
-    <p>Seus dados ficam só neste celular. Se limpar os dados do navegador, eles somem. Salve uma cópia de vez em quando.</p>
+    <p class="last ${bk.late ? 'late' : ''}">${bk.txt}</p>
+    <p>Seus dados ficam só neste celular. Ao salvar, escolha onde guardar a cópia (Google Drive, e-mail ou WhatsApp) para não perder nada se trocar de celular.</p>
     <div class="row"><button class="btn ghost" data-act="export">Salvar cópia</button>
     <button class="btn ghost" data-act="import">Restaurar cópia</button></div></div>`;
   return html;
@@ -501,14 +545,30 @@ function saveForm() {
 }
 
 /* ========== Cópia de segurança ========== */
-function exportData() {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+// Salva a cópia como .txt (o Android só deixa compartilhar alguns tipos de arquivo).
+// Se o celular permitir, abre a tela de compartilhar; senão, baixa para Downloads.
+async function exportData() {
+  const name = 'habitos-copia-' + dkey(today()) + '.txt';
+  const content = JSON.stringify(state, null, 2);
+  let file = null;
+  try { file = new File([content], name, { type: 'text/plain' }); } catch (e) {}
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Cópia dos meus hábitos' });
+      setLastBackup(); render(); toast('Cópia enviada ✅');
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') { toast('Cópia cancelada'); return; }
+      // outro erro: tenta baixar o arquivo
+    }
+  }
+  const blob = new Blob([content], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'habitos-copia-' + dkey(today()) + '.json';
+  a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  toast('Cópia salva em Downloads');
+  setLastBackup(); render(); toast('Cópia salva em Downloads');
 }
 document.getElementById('importFile').addEventListener('change', e => {
   const f = e.target.files[0]; if (!f) return;
@@ -518,7 +578,7 @@ document.getElementById('importFile').addEventListener('change', e => {
       const s = JSON.parse(reader.result);
       if (!s || !Array.isArray(s.habits) || typeof s.log !== 'object') throw 0;
       if (!confirm('Restaurar esta cópia? Os dados atuais serão substituídos.')) return;
-      state = s; save(); render(); toast('Cópia restaurada');
+      state = s; save(); setLastBackup(); render(); toast('Cópia restaurada');
     } catch (err) { toast('Arquivo inválido'); }
   };
   reader.readAsText(f); e.target.value = '';
